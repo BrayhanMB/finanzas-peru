@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { 
   ArrowUpRight, 
   Scale, 
@@ -43,6 +43,17 @@ const normalizeCategoryName = (category: string) => {
 export default function TransactionsView({ transactions, onEdit, onDelete, onOpenAllModal }: TransactionsViewProps) {
   const [filterType, setFilterType] = useState<'all' | 'income' | 'expense'>('all');
   const [deletingTx, setDeletingTx] = useState<any | null>(null);
+
+  useEffect(() => {
+    if (!deletingTx) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setDeletingTx(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [deletingTx]);
 
   // Filtrado por tipo (Todos, Ingresos, Gastos)
   const filteredTransactions = useMemo(() => {
