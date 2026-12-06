@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react';
 import AllTransactionsModal from './AllTransactionsModal';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip as RechartsTooltip, BarChart, Bar, XAxis, YAxis, CartesianGrid } from 'recharts';
-import { TrendingUp, TrendingDown, DollarSign, PieChart as PieChartIcon, Download, Loader2, ChevronRight, BarChart2 } from 'lucide-react';
+import { TrendingUp, TrendingDown, DollarSign, PieChart as PieChartIcon, Download, Loader2, ChevronRight, BarChart2, PiggyBank } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { clsx, type ClassValue } from 'clsx';
@@ -45,12 +45,22 @@ const normalizeCategoryName = (category: string) => {
   return category;
 };
 
+const isSavingsTransaction = (tx: Transaction) => {
+  const cat = (tx.category || '').trim().toLowerCase();
+  return (
+    tx.type === 'savings_deposit' ||
+    tx.type === 'savings_withdrawal' ||
+    cat === 'ahorro' ||
+    cat === 'ahorros'
+  );
+};
+
 export default function Reports({ transactions, onEdit, onDelete, savingsGoal }: ReportsProps) {
   const currentDate = new Date();
   const [selectedMonth, setSelectedMonth] = useState(currentDate.getMonth());
   const [selectedYear, setSelectedYear] = useState(currentDate.getFullYear());
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
-  const [selectedCategoryType, setSelectedCategoryType] = useState<'income' | 'expense' | null>(null);
+  const [selectedCategoryType, setSelectedCategoryType] = useState<'income' | 'expense' | 'savings' | null>(null);
   const [isGeneratingPDF, setIsGeneratingPDF] = useState(false);
   const [chartView, setChartView] = useState<'dona' | 'flujo'>('dona');
 
@@ -66,26 +76,40 @@ export default function Reports({ transactions, onEdit, onDelete, savingsGoal }:
     });
   }, [transactions, selectedMonth, selectedYear]);
 
-  const { totalIncome, totalExpense, expenseByCategory, incomeByCategory } = useMemo(() => {
+  const { totalIncome, totalExpense, totalSavings, expenseByCategory, incomeByCategory, savingsByCategory } = useMemo(() => {
     let income = 0;
     let expense = 0;
+    let savings = 0;
     const expByCategory: Record<string, number> = {};
     const incByCategory: Record<string, number> = {};
+    const savByCategory: Record<string, number> = {};
 
     filteredTransactions.forEach(tx => {
       const amount = Number(tx.amount);
       const categoryName = normalizeCategoryName(tx.category);
 
-      if (tx.type === 'income' || tx.type === 'savings_withdrawal' || tx.category === 'Préstamo a mi favor') {
+      if (isSavingsTransaction(tx)) {
+        const signedSavings = tx.type === 'savings_withdrawal' ? -amount : amount;
+        savings += signedSavings;
+        const savCatName = categoryName || 'Ahorro';
+        savByCategory[savCatName] = (savByCategory[savCatName] || 0) + signedSavings;
+      } else if (tx.type === 'income' || tx.category === 'Préstamo a mi favor') {
         income += amount;
         incByCategory[categoryName] = (incByCategory[categoryName] || 0) + amount;
-      } else if (tx.type === 'expense' || tx.type === 'savings_deposit') {
+      } else if (tx.type === 'expense') {
         expense += amount;
         expByCategory[categoryName] = (expByCategory[categoryName] || 0) + amount;
       }
     });
 
-    return { totalIncome: income, totalExpense: expense, expenseByCategory: expByCategory, incomeByCategory: incByCategory };
+    return {
+      totalIncome: income,
+      totalExpense: expense,
+      totalSavings: savings,
+      expenseByCategory: expByCategory,
+      incomeByCategory: incByCategory,
+      savingsByCategory: savByCategory,
+    };
   }, [filteredTransactions]);
 
   const netBalance = totalIncome - totalExpense;
@@ -132,13 +156,15 @@ export default function Reports({ transactions, onEdit, onDelete, savingsGoal }:
       doc.setTextColor(0);
       doc.text(`Ingresos Totales: ${formatCurrency(totalIncome)}`, 14, 46);
       doc.text(`Gastos Totales: ${formatCurrency(totalExpense)}`, 14, 52);
-      doc.text(`Balance Neto: ${formatCurrency(netBalance)}`, 14, 58);
-      doc.text(`Meta de Ahorro: ${formatCurrency(savingsGoal)}`, 14, 64);
+      doc.text(`Ahorro del Mes: ${formatCurrency(totalSavings)}`, 14, 58);
+      doc.text(`Balance Neto: ${formatCurrency(netBalance)}`, 14, 64);
+      doc.text(`Meta de Ahorro: ${formatCurrency(savingsGoal)}`, 14, 70);
 
-      const incomes = filteredTransactions.filter(tx => tx.type === 'income' || tx.type === 'savings_withdrawal' || tx.category === 'Préstamo a mi favor');
-      const expenses = filteredTransactions.filter(tx => (tx.type === 'expense' || tx.type === 'savings_deposit') && tx.category !== 'Préstamo a mi favor');
+      const incomes = filteredTransactions.filter(tx => !isSavingsTransaction(tx) && (tx.type === 'income' || tx.category === 'Préstamo a mi favor'));
+      const expenses = filteredTransactions.filter(tx => !isSavingsTransaction(tx) && tx.type === 'expense' && tx.category !== 'Préstamo a mi favor');
+      const savingsList = filteredTransactions.filter(tx => isSavingsTransaction(tx));
 
-      let currentY = 75;
+      let currentY = 81;
 
       doc.setFontSize(12);
       doc.text('1. Detalle de Ingresos', 14, currentY);
@@ -171,6 +197,7 @@ export default function Reports({ transactions, onEdit, onDelete, savingsGoal }:
       if (expenses.length === 0) {
         doc.setFontSize(10);
         doc.text('No hay gastos registrados en este mes.', 14, currentY + 5);
+        currentY += 15;
       } else {
         autoTable(doc, {
           startY: currentY,
@@ -183,6 +210,26 @@ export default function Reports({ transactions, onEdit, onDelete, savingsGoal }:
           ]),
           theme: 'striped',
           headStyles: { fillColor: [225, 29, 72] }
+        });
+        currentY = (doc as any).lastAutoTable.finalY + 15;
+      }
+
+      if (savingsList.length > 0) {
+        doc.setFontSize(12);
+        doc.text('3. Detalle de Ahorros (No suma a ingresos ni gastos)', 14, currentY);
+        currentY += 5;
+
+        autoTable(doc, {
+          startY: currentY,
+          head: [['Fecha', 'Categoría', 'Descripción', 'Monto']],
+          body: savingsList.map(tx => [
+            formatDate(tx.created_at),
+            normalizeCategoryName(tx.category) || 'Ahorro',
+            tx.description || '-',
+            formatCurrency(tx.type === 'savings_withdrawal' ? -Number(tx.amount) : Number(tx.amount))
+          ]),
+          theme: 'striped',
+          headStyles: { fillColor: [14, 165, 233] }
         });
       }
 
@@ -274,6 +321,22 @@ export default function Reports({ transactions, onEdit, onDelete, savingsGoal }:
             </span>
           </div>
 
+          {/* Ahorro del Mes */}
+          <div className="p-3.5 flex items-center justify-between">
+            <div className="flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-2xl bg-sky-50 dark:bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                <PiggyBank size={22} strokeWidth={2.5} />
+              </div>
+              <div>
+                <h4 className="font-bold text-slate-900 dark:text-white text-sm sm:text-base">Ahorro del Mes</h4>
+                <p className="text-xs text-slate-400">Apartado de tus ingresos</p>
+              </div>
+            </div>
+            <span className="font-extrabold text-base sm:text-lg text-sky-600 dark:text-sky-400">
+              {new Intl.NumberFormat('es-PE', { style: 'currency', currency: 'PEN' }).format(totalSavings)}
+            </span>
+          </div>
+
           {/* Balance Neto */}
           <div className="p-3.5 flex items-center justify-between">
             <div className="flex items-center gap-3.5">
@@ -282,7 +345,7 @@ export default function Reports({ transactions, onEdit, onDelete, savingsGoal }:
               </div>
               <div>
                 <h4 className="font-bold text-slate-900 dark:text-white text-sm sm:text-base">Balance Neto</h4>
-                <p className="text-xs text-slate-400">Diferencia final</p>
+                <p className="text-xs text-slate-400">Ingresos menos gastos</p>
               </div>
             </div>
             <span className={cn("font-extrabold text-base sm:text-lg", netBalance >= 0 ? "text-slate-900 dark:text-white" : "text-rose-600")}>
@@ -469,6 +532,40 @@ export default function Reports({ transactions, onEdit, onDelete, savingsGoal }:
                 </div>
               </div>
             )}
+
+            {Object.keys(savingsByCategory).length > 0 && (
+              <div className="bg-white dark:bg-slate-900 rounded-[2rem] p-6 border border-slate-100 dark:border-slate-800 shadow-sm">
+                <div className="flex items-center justify-between mb-4">
+                  <div>
+                    <h3 className="font-bold text-base text-slate-900 dark:text-white">Ahorros</h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">No suma a ingresos ni gastos</p>
+                  </div>
+                  <span className="text-[11px] text-slate-400">Toca para ver semanas</span>
+                </div>
+                <div className="space-y-2.5">
+                  {Object.entries(savingsByCategory).sort((a, b) => b[1] - a[1]).map(([name, value]) => (
+                    <button 
+                      key={name} 
+                      onClick={() => { setSelectedCategory(name); setSelectedCategoryType('savings'); }}
+                      className="w-full flex items-center justify-between p-3.5 bg-slate-50 dark:bg-slate-950/70 rounded-2xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-all text-left group active:scale-[0.99]"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                          <PiggyBank size={16} strokeWidth={2.5} />
+                        </div>
+                        <span className="font-bold text-slate-900 dark:text-white text-sm">{name}</span>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-extrabold text-sky-600 dark:text-sky-400 block text-sm">
+                          {value < 0 ? '-' : ''}S/ {Math.abs(value).toFixed(2)}
+                        </span>
+                        <ChevronRight size={16} className="text-slate-300 group-hover:text-slate-600 transition-colors" />
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -478,12 +575,15 @@ export default function Reports({ transactions, onEdit, onDelete, savingsGoal }:
         isOpen={selectedCategory !== null}
         onClose={() => { setSelectedCategory(null); setSelectedCategoryType(null); }}
         transactions={filteredTransactions.filter(tx => {
-          const normCat = normalizeCategoryName(tx.category);
+          const normCat = normalizeCategoryName(tx.category) || (isSavingsTransaction(tx) ? 'Ahorro' : tx.category);
           if (normCat !== selectedCategory && tx.category !== selectedCategory) return false;
-          if (selectedCategoryType === 'income') {
-            return tx.type === 'income' || tx.type === 'savings_withdrawal' || tx.category === 'Préstamo a mi favor';
+          if (selectedCategoryType === 'savings') {
+            return isSavingsTransaction(tx);
           }
-          return (tx.type === 'expense' || tx.type === 'savings_deposit') && tx.category !== 'Préstamo a mi favor';
+          if (selectedCategoryType === 'income') {
+            return !isSavingsTransaction(tx) && (tx.type === 'income' || tx.category === 'Préstamo a mi favor');
+          }
+          return !isSavingsTransaction(tx) && tx.type === 'expense' && tx.category !== 'Préstamo a mi favor';
         })}
         onEdit={onEdit}
         onDelete={onDelete}
